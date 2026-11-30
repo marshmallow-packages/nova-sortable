@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Spatie\EloquentSortable\SortableTrait;
 use Laravel\Nova\Http\Requests\LensRequest;
 use Laravel\Nova\Http\Requests\NovaRequest;
+use Marshmallow\NovaSortable\SortableRelationship;
 
 trait HasSortableRows
 {
@@ -46,7 +47,7 @@ trait HasSortableRows
         $sortOnHasMany = $sortable['sort_on_has_many'] ?? false;
 
         if ($request->viaManyToMany()) {
-            $relationshipQuery = $request->findParentModel()->{$request->viaRelationship}();
+            $relationshipQuery = SortableRelationship::fromRequest($request);
             $pivot = $relationshipQuery->getPivotAccessor();
 
             if (isset($request->resourceId)) {
@@ -123,7 +124,7 @@ trait HasSortableRows
             // Make sure we are querying the same table, which might not be the case
             // in some complicated relationship views
             if ($request->viaManyToMany()) {
-                $tempModel = $request->findParentModel()->{$request->viaRelationship}()->first();
+                $tempModel = SortableRelationship::fromRequest($request)->first();
                 $sortabilityTable = !empty($tempModel) ? $tempModel->getTable() : null;
             } else {
                 $sortabilityTable = $sortability->model->getTable();
