@@ -4,6 +4,8 @@ namespace Marshmallow\NovaSortable\Http\Controllers;
 
 use Laravel\Nova\Nova;
 use Laravel\Nova\Http\Requests\NovaRequest;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Marshmallow\NovaSortable\SortableRelationship;
 
 class SortableController
 {
@@ -17,7 +19,6 @@ class SortableController
         $viaResource = $request->input('viaResource');
         $viaResourceId = $request->input('viaResourceId');
         $viaRelationship = $request->input('viaRelationship');
-        $relationshipType = $request->input('relationshipType');
 
         // Reverse the array if it is configured to order by DESC.
         $resourceClass = $request->resource();
@@ -31,12 +32,30 @@ class SortableController
             if (empty($resourceClass)) return response()->json(['resourceName' => 'invalid'], 400);
 
             $modelClass = $resourceClass::$model;
-            $model = $modelClass::find($viaResourceId);
+            $model = $modelClass::findOrFail($viaResourceId);
+
+            // The relationship name comes from the request, so it is checked
+            // against the parent resource before it is called on the model.
+            $parentResource = new $resourceClass($model);
+            $parentResource->authorizeToView($request);
+            $relationship = SortableRelationship::resolve($request, $parentResource, $viaRelationship);
+            $isManyToMany = $relationship instanceof BelongsToMany;
+
             $relatedModels = $model->{$viaRelationship}()->findMany($resourceIds);
             if ($relatedModels->count() !== sizeof($resourceIds)) return response()->json(['resourceIds' => 'invalid'], 400);
 
+            // Sorting a many to many relationship changes the pivot rows of the
+            // parent. Sorting any other relationship changes the related models.
+            if ($isManyToMany) {
+                $parentResource->authorizeToUpdate($request);
+            } else {
+                foreach ($relatedModels as $relatedModel) {
+                    $request->newResourceWith($relatedModel)->authorizeToUpdate($request);
+                }
+            }
+
             // BelongsToMany
-            if ($relationshipType === 'belongsToMany' || $relationshipType === 'morphToMany') {
+            if ($isManyToMany) {
                 $relatedModels = $relatedModels->pluck(
                     $model->{$viaRelationship}()->getPivotAccessor()
                 );
@@ -46,7 +65,7 @@ class SortableController
 
             if (!empty($relatedModel)) {
                 $orderColumnName = $relatedModel->determineOrderColumnName();
-                $relatedKeyName = ($relationshipType === 'belongsToMany' || $relationshipType === 'morphToMany')
+                $relatedKeyName = $isManyToMany
                     ? $model->{$viaRelationship}()->getRelatedPivotKeyName()
                     : $relatedModel->getKeyName();
 
@@ -103,6 +122,10 @@ class SortableController
         }
         if ($models->count() !== sizeof($resourceIds)) return response()->json(['resourceIds' => 'invalid'], 400);
 
+        foreach ($models as $model) {
+            (new $resourceClass($model))->authorizeToUpdate($request);
+        }
+
         $model = $models->first();
         $modelKeyName = $model->getKeyName();
         $orderColumnName = $model->determineOrderColumnName();
@@ -139,6 +162,7 @@ class SortableController
     public function moveToStart(NovaRequest $request)
     {
         $validationResult = $this->validateRequest($request);
+        $this->authorizeMove($request);
         $resourceClass = $request->resource();
         $sort_desc = $resourceClass::getOrderByDirection($validationResult->sortable) == 'DESC';
         $method = $sort_desc ? 'moveToEnd' : 'moveToStart';
@@ -149,6 +173,7 @@ class SortableController
     public function moveToEnd(NovaRequest $request)
     {
         $validationResult = $this->validateRequest($request);
+        $this->authorizeMove($request);
         $resourceClass = $request->resource();
         $sort_desc = $resourceClass::getOrderByDirection($validationResult->sortable) == 'DESC';
         $method = $sort_desc ? 'moveToStart' : 'moveToEnd';
@@ -168,8 +193,34 @@ class SortableController
             'viaResourceId' => 'present',
         ]);
 
+        // The relationship name comes from the request. Check it before
+        // anything calls it on the parent model.
+        if (!empty($request->input('viaResource'))) {
+            SortableRelationship::fromRequest($request);
+        }
+
         $resourceClass = $request->resource();
         return $resourceClass::getSortability($request);
+    }
+
+    /**
+     * Moving a row in a many to many relationship changes a pivot row of the
+     * parent. Moving any other row changes the resource itself.
+     */
+    protected function authorizeMove(NovaRequest $request)
+    {
+        if ($request->viaManyToMany()) {
+            $resourceClass = Nova::resourceForKey($request->viaResource);
+            $model = $request->findParentModel();
+
+            abort_if(empty($resourceClass) || empty($model), 404);
+
+            (new $resourceClass($model))->authorizeToUpdate($request);
+
+            return;
+        }
+
+        $request->findResourceOrFail()->authorizeToUpdate($request);
     }
 
     protected function fixSortOrder($sortOrder)
