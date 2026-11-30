@@ -4,6 +4,8 @@ namespace Marshmallow\NovaSortable;
 
 use Laravel\Nova\Nova;
 use Laravel\Nova\Events\ServingNova;
+use Laravel\Nova\Http\Middleware\Authenticate;
+use Laravel\Nova\Http\Middleware\Authorize;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Outl1ne\NovaTranslationsLoader\LoadsNovaTranslations;
@@ -35,7 +37,10 @@ class ToolServiceProvider extends ServiceProvider
     {
         if ($this->app->routesAreCached()) return;
 
-        Route::middleware(['nova'])
+        // The `nova` group holds no authentication since Nova 4. Authenticate
+        // and Authorize (the `viewNova` gate) are added explicitly, so the
+        // routes do not depend on the `nova.api_middleware` config of a project.
+        Route::middleware(['nova', Authenticate::class, Authorize::class])
             ->prefix('nova-vendor/nova-sortable')
             ->domain(config('nova.domain', null))
             ->namespace('\Marshmallow\NovaSortable\Http\Controllers')
